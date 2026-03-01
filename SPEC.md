@@ -14,7 +14,7 @@ FamilyHelper is a voice-first AI agent for mainstream families. It productizes w
 Parents on Twitter/X are building DIY "parent helper" AI agents using cobbled-together stacks (Mac Mini + Obsidian + OpenClaw). They're getting value, but the setup is inaccessible to mainstream (non-technical) families.
 
 ### The Opportunity
-Productize this pattern into a consumer-grade, privacy-first AI agent that any family can use out of the box.
+Productize this pattern into a consumer-grade, privacy-conscious AI agent that any family can use out of the box.
 
 ### Positioning
 **Competition:** ChatGPT, Claude, and other AI chatbots
@@ -22,7 +22,7 @@ Productize this pattern into a consumer-grade, privacy-first AI agent that any f
 - Family-specialized context and memory (not generic)
 - Voice-first interaction (not chat-first)
 - Persistent knowledge of your family (not stateless)
-- Privacy-first (minimal data retention, never train on family data)
+- Privacy-conscious with documented data controls (see Privacy Architecture)
 
 ---
 
@@ -48,7 +48,7 @@ Parent speaks → Agent processes → Push notification → Review in app
 
 1. **Voice initiation:** Parent opens app, taps push-to-talk button, speaks request
 2. **Async processing:** Agent works on task (may take seconds to minutes)
-3. **Notification:** Push notification when complete
+3. **Notification:** Push notification when complete (with fallback delivery)
 4. **Review:** Tap to see detailed results in app
 
 ### Example Flow
@@ -56,6 +56,8 @@ Parent speaks → Agent processes → Push notification → Review in app
 > **Parent:** [taps mic] "Plan dinners for next week. We have chicken in the freezer and Mia has soccer on Tuesday and Thursday."
 >
 > **Agent:** "Got it. I'll plan your week with chicken and work around soccer nights."
+>
+> *[App shows: "Working on your meal plan..." with progress indicator]*
 >
 > *[2 minutes later, push notification: "Your meal plan is ready"]*
 >
@@ -67,6 +69,33 @@ Parent speaks → Agent processes → Push notification → Review in app
 - **App for output:** Complex results (meal plans, itineraries) need visual review
 - **Async:** Agent can take time to do quality work vs. instant but shallow responses
 - **Push-to-talk:** Simpler than wake word detection, more private
+
+### Task States & Progress (Addressing Async UX)
+
+Every request goes through defined states with clear user feedback:
+
+| State | User Sees | Actions Available |
+|-------|-----------|-------------------|
+| **Recording** | Waveform animation, "Listening..." | Tap to stop |
+| **Processing** | Spinner, "Understanding your request..." | Cancel |
+| **Working** | Progress card, estimated time, "Planning your meals..." | Cancel, view partial |
+| **Complete** | Push notification + in-app card | View result, share |
+| **Failed** | Error message with reason | Retry, edit request, contact support |
+
+**Timeout handling:**
+- Tasks timeout after 5 minutes with user notification
+- Partial results saved and shown where possible
+- Retry button with option to simplify request
+
+### Result Delivery (Multi-Channel)
+
+Push notifications are unreliable. We use multiple channels:
+
+1. **Primary:** Push notification (Expo Push)
+2. **Fallback 1:** In-app inbox with badge count (polled on app open + background fetch)
+3. **Fallback 2:** Email digest (optional, for users who enable it)
+
+If push fails, user sees result on next app open via inbox polling.
 
 ---
 
@@ -81,7 +110,7 @@ Parent speaks → Agent processes → Push notification → Review in app
 
 **V1 scope:**
 - Meal ideas + shopping lists (NOT full recipes—add in V2)
-- Respects allergies and dietary restrictions (hard blocks)
+- Respects allergies and dietary restrictions (deterministic safety system)
 - Export list to notes/reminders app
 
 **Example prompts:**
@@ -146,37 +175,197 @@ Structured family profile collected during onboarding:
 2. **Conversational learning:** Agent remembers from interactions ("Jake has soccer Tuesdays" → stored)
 3. **Optional integrations:** Connect calendars to infer schedules
 
-### Privacy Commitments
+---
 
-- **Minimal retention:** Store only what's needed for agent to function
-- **No training:** Family data never used to train AI models
-- **User controls:** View, edit, and delete all stored information
-- **Encryption:** All data encrypted at rest and in transit
+## Privacy Architecture
+
+> **Note:** We are "privacy-conscious" not "privacy-first." Full privacy-first would require on-device AI, which isn't feasible for V1. We are transparent about what data flows where.
+
+### Data Flow Diagram
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                         USER'S DEVICE                                │
+│  ┌─────────────┐                                                     │
+│  │ Voice Input │──────────────────────────────────────┐              │
+│  └─────────────┘                                      │              │
+│         │                                             │              │
+│         ▼                                             │              │
+│  ┌─────────────────┐     ┌─────────────────┐          │              │
+│  │ Local Cache     │     │ Offline Queue   │          │              │
+│  │ (past results)  │     │ (pending reqs)  │          │              │
+│  └─────────────────┘     └─────────────────┘          │              │
+└───────────────────────────────────────────────────────│──────────────┘
+                                                        │
+                                                        ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│                      OUR BACKEND (Railway/Supabase)                  │
+│  ┌─────────────────┐     ┌─────────────────┐     ┌────────────────┐ │
+│  │ Auth & Users    │     │ Family Profiles │     │ Audit Logs     │ │
+│  │ (Supabase Auth) │     │ (encrypted PG)  │     │ (immutable)    │ │
+│  └─────────────────┘     └─────────────────┘     └────────────────┘ │
+│                                 │                                    │
+│                                 │ Context (with PII)                 │
+│                                 ▼                                    │
+│                    ┌─────────────────────────┐                       │
+│                    │ LLM Request Builder     │                       │
+│                    │ - Adds family context   │                       │
+│                    │ - NO unnecessary PII    │                       │
+│                    └───────────┬─────────────┘                       │
+└────────────────────────────────│─────────────────────────────────────┘
+                                 │
+                    ┌────────────┴────────────┐
+                    ▼                         ▼
+        ┌─────────────────┐       ┌─────────────────┐
+        │  Deepgram STT   │       │  Anthropic API  │
+        │  (audio → text) │       │  (Claude)       │
+        └─────────────────┘       └─────────────────┘
+                                          │
+                                          ▼
+                              ┌─────────────────────┐
+                              │ Deterministic       │
+                              │ Safety Validator    │
+                              │ (allergen checking) │
+                              └─────────────────────┘
+                                          │
+                                          ▼
+                              ┌─────────────────────┐
+                              │  ElevenLabs TTS     │
+                              │  (text → audio)     │
+                              └─────────────────────┘
+```
+
+### What Data Goes Where
+
+| Data Type | Storage | Third-Party Exposure | Retention |
+|-----------|---------|---------------------|-----------|
+| Voice audio | Never stored | Deepgram (transient, not trained) | Discarded after transcription |
+| Transcribed text | Our database | Anthropic (per their API terms) | 90 days, then deleted |
+| Family profile | Our database (encrypted) | Included in LLM prompts | Until user deletes |
+| Conversation history | Our database | None (summaries only to LLM) | 90 days |
+| Allergen data | Our database | Included in LLM prompts | Until user deletes |
+
+### Third-Party Data Commitments
+
+| Provider | DPA Status | Training Policy | Notes |
+|----------|------------|-----------------|-------|
+| **Anthropic** | Enterprise DPA required | API data not used for training | Must use paid API tier |
+| **Deepgram** | Enterprise DPA available | Does not train on customer audio | Standard terms sufficient |
+| **ElevenLabs** | Enterprise plan needed | Does not retain audio | Must verify enterprise terms |
+| **Supabase** | SOC2, HIPAA-ready | Infrastructure only | No data access |
+
+**V1 requirement:** Sign DPAs with Anthropic and verify terms with Deepgram/ElevenLabs before launch.
+
+### Privacy Controls (User-Facing)
+
+- **View all data:** User can see everything stored about their family
+- **Edit/delete:** Remove any stored information
+- **Export:** Download all data (GDPR compliance)
+- **Account deletion:** Full purge with confirmation
+
+### Honest Privacy Statement
+
+> "FamilyHelper processes your requests using AI services from Anthropic, Deepgram, and ElevenLabs. Your family information is shared with these services to provide personalized responses. We have data processing agreements ensuring your data is not used to train AI models. All data is encrypted and you can delete it anytime."
 
 ---
 
 ## Safety Architecture
 
-### Layered Allergen Safety
+### Deterministic Allergen Safety (Critical System)
 
-Family safety is the top concern. For allergens and dietary restrictions:
+> **Design principle:** Never rely solely on LLM output for allergen safety. LLMs hallucinate. Use deterministic validation.
 
-| Layer | Behavior | Example |
-|-------|----------|---------|
-| **Hard block** | NEVER suggest items with critical allergens | Peanut allergy → no peanut-containing meals ever |
-| **Warning** | Flag related items prominently | Tree nut warning when peanut allergy exists |
-| **Confirmation** | Require explicit OK for edge cases | "This contains coconut (tree nut). Jake has a peanut allergy—should I include it?" |
+#### Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                     MEAL SUGGESTION FLOW                             │
+│                                                                      │
+│  ┌─────────────┐     ┌─────────────────┐     ┌────────────────────┐ │
+│  │ User Request│────▶│ Claude generates│────▶│ SAFETY VALIDATOR   │ │
+│  │             │     │ meal suggestions│     │ (deterministic)    │ │
+│  └─────────────┘     └─────────────────┘     └─────────┬──────────┘ │
+│                                                        │            │
+│                              ┌─────────────────────────┼────────────┤
+│                              │                         │            │
+│                              ▼                         ▼            │
+│                    ┌─────────────────┐     ┌─────────────────┐     │
+│                    │ PASS: No        │     │ FAIL: Contains  │     │
+│                    │ allergens found │     │ known allergen  │     │
+│                    └────────┬────────┘     └────────┬────────┘     │
+│                             │                       │               │
+│                             ▼                       ▼               │
+│                    ┌─────────────────┐     ┌─────────────────┐     │
+│                    │ Show to user    │     │ BLOCK + regenerate│    │
+│                    │                 │     │ with explicit     │    │
+│                    │                 │     │ exclusion         │    │
+│                    └─────────────────┘     └─────────────────┘     │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+#### Allergen Database
+
+Maintain a structured database of:
+- **Common allergens:** Peanuts, tree nuts, shellfish, dairy, eggs, wheat, soy, fish, sesame
+- **Allergen aliases:** "groundnut" = peanut, "prawns" = shellfish
+- **Cross-contamination risks:** Tree nuts flagged for peanut allergies
+- **Ingredient mappings:** Common foods → allergens they contain
+
+#### Validation Rules
+
+```typescript
+interface AllergenCheck {
+  mealSuggestion: string;
+  familyAllergens: Allergy[];
+
+  // Returns: { safe: boolean, violations: string[], warnings: string[] }
+}
+
+// Rule engine (NOT LLM-based):
+// 1. Extract ingredients from suggestion (keyword matching + structured parsing)
+// 2. Check each ingredient against allergen database
+// 3. Check aliases and cross-contamination
+// 4. Return violations (hard block) and warnings (user confirmation needed)
+```
+
+#### Layered Response
+
+| Severity | Family Profile | System Behavior |
+|----------|----------------|-----------------|
+| **Critical allergy** | Peanut allergy (Jake) | HARD BLOCK: Never show meals containing peanuts. Regenerate. |
+| **Cross-reactive** | Peanut allergy → tree nuts | WARNING: "This contains almonds. Jake has a peanut allergy—some people react to tree nuts too. Include this meal?" |
+| **Dietary restriction** | Vegetarian (Sarah) | SOFT FILTER: Exclude by default, but user can override |
+
+#### Testing Requirements
+
+- **Unit tests:** Every allergen in database has test cases
+- **Integration tests:** LLM outputs are validated against known-bad suggestions
+- **Regression tests:** Historical violations are re-checked on every deploy
+- **Red team testing:** Before launch, deliberately try to get allergen violations through
 
 ### Per-Category Disclaimers
 
 - **Health/safety topics:** Clear disclaimers ("Not a substitute for medical advice")
 - **Logistics:** No disclaimers needed (meal plans, schedules, trip ideas)
 
-### Design Principles
+### Audit Trail
 
-- Fail safe: When uncertain about safety, ask rather than assume
-- Prominent display: Allergen warnings are visually distinct, not fine print
-- Audit trail: Log safety-critical decisions for review
+Every safety-related decision is logged:
+
+```typescript
+interface SafetyAuditLog {
+  id: string;
+  familyId: string;
+  timestamp: Date;
+  requestId: string;
+  action: 'blocked' | 'warning_shown' | 'user_confirmed' | 'user_rejected';
+  allergen: string;
+  mealSuggestion: string;
+  reason: string;
+}
+```
+
+Logs are immutable and retained for 2 years for liability protection.
 
 ---
 
@@ -186,7 +375,7 @@ Family safety is the top concern. For allergens and dietary restrictions:
 
 1. **Account creation:** Email/password or Sign in with Apple/Google
 2. **Family basics:** "Tell us about your family" — add members, ages
-3. **Dietary info:** Restrictions, allergies, preferences
+3. **Dietary info:** Restrictions, allergies, preferences (with severity levels)
 4. **Calendar connect:** Optional Google/Apple Calendar integration
 5. **First task:** Guided first voice request
 
@@ -196,29 +385,54 @@ Target: Complete in under 5 minutes
 
 #### Home
 - Push-to-talk button (prominent)
+- **Active tasks section:** Shows in-progress requests with status
 - Recent results feed (cards for completed tasks)
 - Quick actions ("Plan meals," "Check schedule," "Plan trip")
 
+#### Inbox (New)
+- All completed and pending results
+- Badge count for unread items
+- Serves as fallback when push notifications fail
+
 #### Family Profile
 - View/edit family members
-- Manage dietary restrictions and allergies
+- Manage dietary restrictions and allergies (with severity)
 - Preference settings
+- **Privacy controls:** View/export/delete data
 
 #### Results Detail
 - Full output from agent (meal plan, itinerary, etc.)
+- **Allergen indicators:** Visual badges for any flagged items
 - Share/export options
 - Feedback ("This was helpful" / "This missed the mark")
 
 #### History
 - Past requests and results
 - Search/filter
+- Retry failed requests
 
-### User Switching (Parents Only V1)
+### Accessibility (V1 Requirements)
 
-Since V1 is parents-only with no voice recognition:
-- Single family account
-- If multiple parents, shared login OR manual profile switch in settings
-- Keep it simple—most families will have one primary user anyway
+Voice-first doesn't mean voice-only. Accessibility requirements:
+
+| Feature | Implementation |
+|---------|----------------|
+| **Screen reader support** | Full VoiceOver/TalkBack compatibility |
+| **Text alternatives** | All TTS responses also shown as text |
+| **Captions** | Visual transcript of voice interactions |
+| **High contrast** | Support system accessibility settings |
+| **Motor accessibility** | Large tap targets, no time-limited interactions |
+| **Non-voice fallback** | Text input always available as alternative |
+
+### Offline / Degraded Mode
+
+| Scenario | Behavior |
+|----------|----------|
+| **Fully offline** | Show cached past results, queue new requests, display "Offline" banner |
+| **Slow connection** | Show progress, extend timeouts, warn user |
+| **API failure** | Graceful error, retry with backoff, notify user |
+
+Queued requests sync when connection returns. User sees pending items in Inbox.
 
 ---
 
@@ -235,19 +449,26 @@ Given solo founder + full-stack background + need for speed:
 **Backend:**
 - **Node.js** with TypeScript — Same language as frontend, faster development
 - **PostgreSQL** — Relational data (family profiles, history)
-- **Redis** — Session management, rate limiting
+- **Redis** — Session management, rate limiting, job queues
 
 **Infrastructure:**
-- **Vercel** or **Railway** — Simple deployment, scales automatically
+- **Railway** — Simple deployment, scales automatically
 - **Supabase** — Postgres + auth + realtime (faster than building from scratch)
 
 **AI/Voice:**
 - **Anthropic Claude API** — Primary LLM (Claude 3.5 Sonnet for cost/quality balance)
-- **Deepgram** or **OpenAI Whisper API** — Speech-to-text
-- **ElevenLabs** or **OpenAI TTS** — Text-to-speech for voice responses
+- **Deepgram** — Speech-to-text (better latency than Whisper)
+- **ElevenLabs** — Text-to-speech for voice responses
+
+**Background Jobs:**
+- **BullMQ** (Redis-backed) — For async task processing
 
 **Push Notifications:**
-- **Expo Push Notifications** — Works with Expo React Native
+- **Expo Push Notifications** — Primary delivery
+- **Polling fallback** — Background fetch for inbox sync
+
+**Analytics:**
+- **PostHog** or **Mixpanel** — Event tracking (self-hosted PostHog for privacy)
 
 ### Architecture Diagram
 
@@ -256,12 +477,23 @@ Given solo founder + full-stack background + need for speed:
 │   Mobile App    │────▶│    API Server   │────▶│   Claude API    │
 │  (React Native) │◀────│    (Node.js)    │◀────│   (Anthropic)   │
 └─────────────────┘     └─────────────────┘     └─────────────────┘
-        │                       │
+        │                       │                        │
+        │                       │                        ▼
+        │                       │               ┌─────────────────┐
+        │                       │               │ Safety Validator│
+        │                       │               │ (deterministic) │
+        │                       │               └─────────────────┘
         │                       ▼
         │               ┌─────────────────┐
         │               │    Supabase     │
         │               │  (Postgres +    │
         │               │   Auth + RT)    │
+        │               └─────────────────┘
+        │                       │
+        │                       ▼
+        │               ┌─────────────────┐
+        │               │  Redis + BullMQ │
+        │               │  (job queue)    │
         │               └─────────────────┘
         │
         ▼
@@ -274,27 +506,46 @@ Given solo founder + full-stack background + need for speed:
 ### Voice Pipeline
 
 ```
-User speaks → Deepgram STT → Text to Claude → Claude response → ElevenLabs TTS → Audio playback
+User speaks → Deepgram STT → Text to Claude → Safety Validator →
+    │                                              │
+    │                                              ▼
+    │                                    [If passes safety]
+    │                                              │
+    │                                              ▼
+    │                              ElevenLabs TTS → Audio playback
+    │
+    └──────────────────────────────────────────────────────────────
                                     │
                                     ▼
                            [If complex task]
                                     │
                                     ▼
-                    Background job → Push notification when complete
+                    Background job (BullMQ) → Push notification + Inbox
 ```
 
 ---
 
-## Data Model (Simplified)
+## Data Model
 
 ```typescript
 // Core entities
+
+interface User {
+  id: string;
+  email: string;
+  familyId: string;
+  role: 'owner' | 'member';  // Owner can delete family, manage members
+  createdAt: Date;
+  lastActiveAt: Date;
+  notificationPreferences: NotificationPrefs;
+}
 
 interface Family {
   id: string;
   name: string;
   createdAt: Date;
   settings: FamilySettings;
+  ownerId: string;  // User who created the family
 }
 
 interface FamilyMember {
@@ -303,33 +554,106 @@ interface FamilyMember {
   name: string;
   role: 'parent' | 'child' | 'other';
   birthDate?: Date;
-  dietaryRestrictions: string[];
+  dietaryRestrictions: DietaryRestriction[];
   allergies: Allergy[];
   preferences: Record<string, string>;
+  createdBy: string;  // User ID
+  updatedAt: Date;
+}
+
+interface DietaryRestriction {
+  type: string;  // 'vegetarian', 'vegan', 'kosher', etc.
+  strictness: 'strict' | 'flexible';
+  notes?: string;
 }
 
 interface Allergy {
   allergen: string;
   severity: 'critical' | 'moderate' | 'mild';
+  crossReactive: string[];  // Related allergens to warn about
   notes?: string;
+  verifiedAt?: Date;  // When user last confirmed this
 }
 
-interface Conversation {
+interface Task {
   id: string;
   familyId: string;
   userId: string;
-  startedAt: Date;
-  messages: Message[];
-  status: 'active' | 'completed';
+  type: 'meal_plan' | 'schedule' | 'trip_plan' | 'general';
+  status: 'recording' | 'processing' | 'working' | 'complete' | 'failed';
+  inputText: string;
+  inputAudioRef?: string;  // Reference only, audio not stored
   result?: TaskResult;
+  error?: TaskError;
+  createdAt: Date;
+  completedAt?: Date;
+  readAt?: Date;  // For inbox badge count
 }
 
 interface TaskResult {
   type: 'meal_plan' | 'schedule' | 'trip_plan' | 'general';
   content: Record<string, any>;
+  safetyChecks: SafetyCheckResult[];
   createdAt: Date;
 }
+
+interface TaskError {
+  code: string;
+  message: string;
+  retryable: boolean;
+}
+
+interface SafetyAuditLog {
+  id: string;
+  familyId: string;
+  taskId: string;
+  timestamp: Date;
+  action: 'blocked' | 'warning_shown' | 'user_confirmed' | 'user_rejected';
+  allergen: string;
+  details: Record<string, any>;
+}
+
+interface AnalyticsEvent {
+  id: string;
+  userId: string;
+  familyId: string;
+  event: string;
+  properties: Record<string, any>;
+  timestamp: Date;
+}
 ```
+
+---
+
+## Analytics & Instrumentation
+
+### Event Taxonomy
+
+Define upfront to ensure all metrics can be measured:
+
+| Event | Properties | Purpose |
+|-------|------------|---------|
+| `user_signed_up` | auth_method, referral_source | Track acquisition |
+| `onboarding_step_completed` | step_name, duration_ms | Optimize onboarding |
+| `onboarding_completed` | total_duration_ms, members_added, allergies_added | Measure completion |
+| `voice_request_started` | skill_type | Track feature usage |
+| `voice_request_completed` | skill_type, duration_ms, result_type | Measure success |
+| `voice_request_failed` | skill_type, error_code | Debug issues |
+| `voice_request_cancelled` | skill_type, stage | Understand abandonment |
+| `result_viewed` | task_id, time_to_view_ms | Measure engagement |
+| `result_shared` | task_id, share_method | Track sharing |
+| `feedback_given` | task_id, rating, text | Measure satisfaction |
+| `safety_block_triggered` | allergen, action | Monitor safety system |
+| `app_opened` | source (notification, direct, etc.) | Understand usage patterns |
+| `subscription_started` | tier, trial | Track conversion |
+| `subscription_cancelled` | tier, reason | Track churn |
+
+### Implementation
+
+- **PostHog** (self-hosted on Railway) for privacy
+- Events sent from both client and server
+- Dashboard built during Phase 2 to track KPIs
+- Weekly review of metrics starting in beta
 
 ---
 
@@ -414,14 +738,19 @@ The working title "FamilyHelper" is descriptive but generic. Alternatives to con
 ### In Scope
 - [x] Mobile app (iOS + Android via React Native)
 - [x] Voice input (push-to-talk)
-- [x] Voice output (TTS responses)
+- [x] Voice output (TTS responses) with text alternatives
 - [x] Family profile (members, allergies, restrictions)
 - [x] Meal ideas + shopping lists
 - [x] Schedule analysis + suggestions
 - [x] Trip/event research + itineraries
-- [x] Push notifications for completed tasks
+- [x] Push notifications with inbox fallback
+- [x] Task progress states and failure handling
+- [x] Deterministic allergen safety system
 - [x] Basic export (copy, share)
-- [x] Privacy controls (view/edit/delete data)
+- [x] Privacy controls (view/edit/delete/export data)
+- [x] Offline mode (view cached results, queue requests)
+- [x] Accessibility (screen reader, text alternatives, high contrast)
+- [x] Analytics instrumentation
 
 ### Out of Scope (Future)
 - [ ] Teen/child profiles with parental controls
@@ -439,11 +768,14 @@ The working title "FamilyHelper" is descriptive but generic. Alternatives to con
 
 | Risk | Mitigation |
 |------|------------|
-| **Safety liability** (bad advice harms family) | Layered allergen safety, disclaimers, audit logs |
-| **Big tech competition** (Apple/Google ship similar) | Move fast, build community, differentiate on privacy |
+| **Safety liability** (bad advice harms family) | Deterministic allergen validation, audit logs, disclaimers, legal review |
+| **Privacy concerns** | Transparent data flow documentation, DPAs with vendors, user controls |
+| **Big tech competition** (Apple/Google ship similar) | Move fast, build community, differentiate on family specialization |
 | **Solo founder burnout** | Aggressive scoping, use managed services, ship MVP fast |
 | **Voice quality issues** | Use proven APIs (Deepgram, ElevenLabs), degrade gracefully to text |
 | **Low adoption** | Validate with beta users before scaling |
+| **Push notification unreliability** | Multi-channel delivery (push + inbox + optional email) |
+| **Network failures** | Offline queue, cached results, graceful degradation |
 
 ---
 
@@ -451,24 +783,32 @@ The working title "FamilyHelper" is descriptive but generic. Alternatives to con
 
 ### Phase 1: Foundation (Weeks 1-3)
 - Project setup (React Native, Node.js, Supabase)
-- Auth flow (signup, login)
+- Auth flow (signup, login) with individual user accounts
 - Basic voice pipeline (push-to-talk → STT → text)
-- Family profile CRUD
+- Family profile CRUD with allergen data model
+- Offline caching infrastructure
+- **Analytics setup (PostHog, event schema)**
 
 ### Phase 2: Core Skills (Weeks 4-6)
 - Claude integration with family context
+- **Deterministic safety validator (allergen checking)**
 - Meal planning skill
 - Schedule analysis skill
-- Result display UI
+- Result display UI with progress states
+- **Inbox with badge counts**
+- **Analytics dashboard for KPIs**
 
 ### Phase 3: Polish & Safety (Weeks 7-8)
-- Allergen safety system
-- Push notifications
+- Safety system hardening + red team testing
+- Push notifications with fallback delivery
 - Trip planning skill
 - History/results management
+- **Accessibility audit and fixes**
 - Testing with real families
 
 ### Phase 4: Beta Launch (Week 9+)
+- **Sign DPAs with Anthropic, verify Deepgram/ElevenLabs terms**
+- **Legal review of privacy policy and disclaimers**
 - Deploy to TestFlight / Google Play beta
 - Recruit beta users
 - Gather feedback, iterate
@@ -480,9 +820,9 @@ The working title "FamilyHelper" is descriptive but generic. Alternatives to con
 
 1. **Name decision:** Need to validate domain/app store availability for top candidates
 2. **Pricing validation:** Is $9.99/mo right for mainstream families? Test in beta.
-3. **Calendar integration depth:** Google and Apple have different APIs—start with one?
+3. **Calendar integration depth:** Google and Apple have different APIs—start with Google (larger market share)
 4. **Voice persona:** Should the agent have a name/personality, or be neutral?
-5. **Offline support:** Should basic features work without internet?
+5. ~~**Offline support:**~~ Decided: Yes, view cached results + queue requests (resolved)
 
 ---
 
@@ -495,9 +835,10 @@ The working title "FamilyHelper" is descriptive but generic. Alternatives to con
 | **Cozi/FamilyWall** | Family-focused, calendar/lists | No AI, manual input only |
 | **Meal planning apps** | Deep in one domain | Single-purpose, no agent intelligence |
 
-**FamilyHelper's position:** The family-specialized, voice-first AI agent with persistent context and privacy-first design.
+**FamilyHelper's position:** The family-specialized, voice-first AI agent with persistent context and transparent privacy practices.
 
 ---
 
-*Spec version: 1.0*
+*Spec version: 1.1*
 *Last updated: 2026-03-01*
+*Changes: Incorporated Codex design review feedback (privacy architecture, deterministic safety, async UX, multi-user model, analytics, accessibility, offline mode)*
